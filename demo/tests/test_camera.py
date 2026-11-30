@@ -178,14 +178,16 @@ class ConcurrentDetection(unittest.TestCase):
         """Without Embedder.detect_lock, shared-cascade calls from several threads silently return wrong boxes."""
         emb = StubEmbedder()
         ims = [Image.open(f).convert("RGB").resize((640, 640)) for f in sorted(IMG_DIR.glob("*.jpg"))[:20]]
-        ref = [emb.detect(im)[2]["boxes"] for im in ims]
+        # Compared as sorted lists: even on one thread OpenCV can return the same boxes in a different order (its own
+        # parallel loop), which does not change the crop (the largest box is used). Wrong boxes still fail.
+        ref = [sorted(emb.detect(im)[2]["boxes"]) for im in ims]
         wrong, errors = [], []
 
         def worker():
             for _ in range(3):
                 for i, im in enumerate(ims):
                     try:
-                        if emb.detect(im)[2]["boxes"] != ref[i]:
+                        if sorted(emb.detect(im)[2]["boxes"]) != ref[i]:
                             wrong.append(i)
                     except Exception as ex:  # noqa: BLE001
                         errors.append(repr(ex))
