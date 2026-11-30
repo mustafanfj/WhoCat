@@ -503,3 +503,34 @@ tr.ours td { font-weight: 600; }
 .crop-pair figcaption { margin-top: 8px; }
 .eslot .inspect-crop { position: absolute; inset: 0; display: block; width: 100%; height: 100%; padding: 0; border: 0; background: none; cursor: pointer; }
 @media (max-width: 760px) { .crop-pair img { height: 180px; } }
+
+/* ---------- continuous camera ---------- */
+.live-card { display: grid; gap: 16px; }
+.source.replay::before { background: var(--neighbour); box-shadow: 0 0 0 3px var(--neighbour-soft); }
+.source.replay { color: #5a3a00; font-weight: 500; }
+.live-alert { margin: 0; padding: 10px 14px; border-radius: 10px; background: var(--raised); color: var(--text); font-size: 13px; }
+.live-alert.bad { background: var(--negative-soft); color: #7a1217; }
+.live-body { display: grid; grid-template-columns: 320px 224px minmax(0, 1fr); gap: 24px; align-items: start; }
+.live-pane { display: grid; gap: 8px; margin: 0; justify-items: center; align-content: start; }
+.live-pane figcaption { font-size: 12.5px; color: var(--muted); text-align: center; max-width: 320px; min-height: 3em; }
+.live-frame, .live-crop { position: relative; border-radius: 14px; overflow: hidden; background: var(--raised); display: grid; place-items: center; }
+.live-frame { width: 320px; height: 240px; }
+.live-crop { width: 224px; height: 224px; }
+.live-frame img, .live-crop img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.live-frame > img { position: absolute; inset: 0; }
+.live-boxes { position: absolute; inset: 0; pointer-events: none; }
+.live-box { position: absolute; border: 2px solid var(--positive); border-radius: 4px; }
+.live-box.other { border-color: var(--neighbour); border-style: dashed; }
+.live-box.skipped { border-color: var(--negative); }
+.live-facts { display: grid; gap: 10px; font-size: 13px; min-width: 0; }
+.live-status { margin: 0; font-weight: 500; }
+.live-facts dl { margin: 0; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 14px; }
+.live-facts dt { color: var(--muted); }
+.live-facts dd { margin: 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.live-rule summary { cursor: pointer; font-size: 13px; color: var(--muted); }
+.live-rule p { margin: 8px 0 0; max-width: 80ch; }
+@media (max-width: 1240px) { .live-body { grid-template-columns: 320px 224px; } .live-facts { grid-column: 1 / -1; } }
+@media (max-width: 760px) {
+  .live-body { grid-template-columns: 1fr; justify-items: center; }
+  .live-frame { width: 100%; max-width: 320px; }
+}

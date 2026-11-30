@@ -156,6 +156,46 @@
             <div class="try-strip" id="try-samples"></div>
           </section>
 
+          <!-- CONTINUOUS CAMERA: shown only when demo/server.py was started with --camera -->
+          <section class="card live-card" id="live-card" aria-labelledby="live-title" hidden>
+            <div class="card-head">
+              <div>
+                <h2 id="live-title">Continuous camera</h2>
+                <p class="hint">The computer running the server reads its camera. Sampled frames go through the same face detector and both models as a photo, and each frame is decided with the same rules. A simulated door: nothing here controls a cat flap.</p>
+              </div>
+              <div class="row-btns">
+                <button class="btn primary" type="button" id="live-start">Start</button>
+                <button class="btn" type="button" id="live-stop" disabled>Stop</button>
+              </div>
+            </div>
+            <p class="source" id="live-source"></p>
+            <p class="live-alert" id="live-alert" role="status" hidden></p>
+            <div class="live-body">
+              <figure class="live-pane">
+                <div class="live-frame" id="live-frame-box"><img id="live-frame" alt="" hidden><p class="empty-face" id="live-frame-empty">No frame yet</p><div class="live-boxes" id="live-boxes"></div></div>
+                <figcaption id="live-frame-cap"></figcaption>
+              </figure>
+              <figure class="live-pane">
+                <div class="live-crop"><img id="live-crop" alt="" hidden><p class="empty-face" id="live-crop-empty">Nothing scored yet</p></div>
+                <figcaption id="live-crop-cap"></figcaption>
+              </figure>
+              <div class="live-facts">
+                <p class="live-status" id="live-status"></p>
+                <dl id="live-facts"></dl>
+              </div>
+            </div>
+            <div class="try-doors" id="live-doors" aria-live="polite"></div>
+            <div class="try-strip" id="live-strip">
+              <p class="strip-label" id="live-strip-label" hidden><b>Frames</b> Newest first. Pick one to look at it. Dots: PetFace, then WhoCat. <span class="lg open"></span>would open <span class="lg closed"></span>would stay closed; no dots when the frame was not scored.</p>
+              <div class="pick-thumbs"></div>
+            </div>
+            <div class="row-btns" id="live-actions"></div>
+            <details class="live-rule">
+              <summary>How frames become a visitor result (experimental)</summary>
+              <p class="hint">Every frame is scored on its own and stays visible above. For the visitor result the page looks at the newest five scored frames from the last five seconds. It shows a decision only when at least three scored frames are available, and opens the door only when at least three of them would. Frames with no cat face, or with several similar-sized faces, are not scored and never count towards opening. A remembered neighbour is only ever added by you, with “Use this frame as the visitor” and then “Remember as a neighbour”. This rule has not been evaluated: the single-photo results in the paper do not apply to it.</p>
+            </details>
+          </section>
+
           <section class="card memory-card" aria-labelledby="try-mem-title">
             <div class="card-head">
               <div>
