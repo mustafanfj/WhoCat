@@ -68,4 +68,4 @@ The whole-cat inputs were the [OpenCV tutorial cat photo](https://github.com/sam
 
 API checks confirmed 512-element finite, unit-normalized embeddings for both models in clean/door variants, and pixel equality between returned PNG previews and the clean/door crops used by inference. Browser checks covered upload retry, explicit fallback use, three-photo enrolment, fallback visitor messaging, door-camera crop switching, neighbour memory, Example homes, and reset without JavaScript errors. Physical webcam capture and all Jetson hardware/runtime checks remain untested.
 
-See [the WhoCat Jetson Orin Nano plan](../JETSON_ORIN_NANO_PLAN.md) before installing packages on the device. Keep this laptop demo as the presentation fallback.
+See [the WhoCat Jetson Orin Nano plan](../deploy/jetson/JETSON_ORIN_NANO_PLAN.md) before installing packages on the device. Keep this laptop demo as the presentation fallback.
