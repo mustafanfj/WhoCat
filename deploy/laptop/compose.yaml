@@ -1,0 +1,20 @@
+# WhoCat on the laptop, in a container, CPU only, with the recorded replay clip (WSL has no USB camera).
+#
+#   cd ~/projects/WhoCat/code
+#   docker compose -f deploy/laptop/compose.yaml up --build        # then open http://localhost:8123
+#   Ctrl+C, then: docker compose -f deploy/laptop/compose.yaml down
+services:
+  whocat:
+    build:
+      context: ../..
+      dockerfile: deploy/laptop/Dockerfile
+    image: whocat-demo:laptop
+    ports:
+      - "127.0.0.1:${HOST_PORT:-8123}:8123"
+    environment:
+      CAMERA: "${CAMERA:-replay:/app/demo/replay/ginger_cat_replay.mp4}"
+      CAMERA_FPS: "${CAMERA_FPS:-2}"
+    volumes:
+      - "${WHOCAT_DIR:-../..}:/app:ro"
+      - "${HOME}/.cache/huggingface:/root/.cache/huggingface"
+      - "${HOME}/.cache/torch:/root/.cache/torch"
