@@ -18,6 +18,7 @@ import sys
 import threading
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
 
 import cv2
 import numpy as np
@@ -72,6 +73,11 @@ class Embedder:
         self.detect_lock = threading.Lock()
 
     def face(self, img):
+        crop, found, _ = self.detect(img)
+        return crop, found
+
+    def detect(self, img):
+        """face() plus what the detector saw: info = {"boxes": [[x, y, w, h], ...] in image pixels, "chosen": index or None}."""
         rgb = np.asarray(img.convert("RGB"))
         bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
         h, w = bgr.shape[:2]
@@ -86,7 +92,9 @@ class Embedder:
         if len(boxes) == 0:
             s = min(h, w)
             y0, x0 = (h - s) // 2, (w - s) // 2
-            return Image.fromarray(rgb[y0:y0 + s, x0:x0 + s]).resize((224, 224), Image.BICUBIC), False
+            return Image.fromarray(rgb[y0:y0 + s, x0:x0 + s]).resize((224, 224), Image.BICUBIC), False, {"boxes": [], "chosen": None}
+        all_boxes = [[float(v) / f for v in b] for b in boxes]
+        chosen = max(range(len(boxes)), key=lambda i: boxes[i][2] * boxes[i][3])
         x, y, bw, bh = max(boxes, key=lambda b: b[2] * b[3]) / f
         cx, cy = x + bw / 2 + c["crop_dx"] * bw, y + bh / 2 + c["crop_dy"] * bw
         half = c["crop_scale"] * bw / 2
@@ -96,15 +104,19 @@ class Embedder:
             bgr = cv2.copyMakeBorder(bgr, pad, pad, pad, pad, cv2.BORDER_REPLICATE)
             x0, y0, x1, y1 = x0 + pad, y0 + pad, x1 + pad, y1 + pad
         crop = cv2.cvtColor(bgr[y0:y1, x0:x1], cv2.COLOR_BGR2RGB)
-        return Image.fromarray(crop).resize((224, 224), Image.BICUBIC), True
+        return Image.fromarray(crop).resize((224, 224), Image.BICUBIC), True, {"boxes": all_boxes, "chosen": chosen}
 
     @torch.no_grad()
-    def embed(self, face):
+    def embed(self, face, variants=("clean", "door")):
+        """Both models, for the given variants. Photos use both; the continuous camera scores the real frame ("clean")."""
         with self.lock:
-            return self._embed(face)
+            return self._embed(face, variants)
 
-    def _embed(self, face):
-        variants = {"clean": face, "door": degrade(face, "door", seed=0)}
+    def _embed(self, face, names=("clean", "door")):
+        variants = {"clean": face}
+        if "door" in names:
+            variants["door"] = degrade(face, "door", seed=0)
+        variants = {k: v for k, v in variants.items() if k in names}
         out = {}
         for key, m in self.models.items():
             out[key] = {}
@@ -122,7 +134,7 @@ def data_url(img):
     return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
 
 
-def make_handler(emb):
+def make_handler(emb, cam=None):
     class Handler(SimpleHTTPRequestHandler):
         def __init__(self, *a, **kw):
             super().__init__(*a, directory=str(HERE / "web"), **kw)
@@ -137,10 +149,53 @@ def make_handler(emb):
 
         def do_GET(self):
             if self.path == "/api/health":
-                return self._json(200, {"ok": True, "models": list(emb.models)})
+                return self._json(200, {"ok": True, "models": list(emb.models), "camera": cam.describe() if cam else None})
+            if self.path.startswith("/api/camera/"):
+                if not cam:
+                    return self._json(404, {"error": "No camera is configured. Start the server with --camera."})
+                url = urlparse(self.path)
+                q = parse_qs(url.query)
+                if url.path == "/api/camera/status":
+                    return self._json(200, cam.status())
+                if url.path == "/api/camera/results":
+                    try:
+                        since = int(q.get("since", ["0"])[0])
+                    except ValueError:
+                        since = 0
+                    return self._json(200, cam.results(since, q.get("epoch", [None])[0]))
+                return self._json(404, {"error": "unknown endpoint"})
             return super().do_GET()
 
+        def _camera_post(self):
+            if not cam:
+                return self._json(404, {"error": "No camera is configured. Start the server with --camera."})
+            n = int(self.headers.get("Content-Length", 0))
+            req = json.loads(self.rfile.read(n) or b"{}") if n else {}
+            if self.path == "/api/camera/start":
+                cam.start(req.get("fps"))
+                return self._json(200, cam.status())
+            if self.path == "/api/camera/stop":
+                cam.stop("Stopped")
+                return self._json(200, cam.status())
+            if self.path == "/api/camera/reset":
+                cam.stop("Reset")
+                cam.reset()
+                return self._json(200, cam.status())
+            if self.path == "/api/camera/frame":   # "use this frame": the exact scored crop, embedded like an uploaded photo
+                got = cam.crop_for(int(req["seq"]))
+                if not got:
+                    return self._json(404, {"error": "That frame is no longer available, or it was not scored."})
+                face, frame_url = got
+                door = degrade(face, "door", seed=0).convert("RGB")
+                return self._json(200, {"original": frame_url, "crop": data_url(face), "door_crop": data_url(door), "face_found": True, "emb": emb.embed(face)})
+            return self._json(404, {"error": "unknown endpoint"})
+
         def do_POST(self):
+            if self.path.startswith("/api/camera/"):
+                try:
+                    return self._camera_post()
+                except Exception as ex:  # noqa: BLE001
+                    return self._json(400, {"error": f"Camera request failed ({type(ex).__name__})."})
             if self.path != "/api/embed":
                 return self._json(404, {"error": "unknown endpoint"})
             try:
@@ -170,6 +225,11 @@ def main():
     ap.add_argument("--port", type=int, default=8123)
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--calibrate", action="store_true", help="re-fit the detector crop on PetFace (needs the dataset)")
+    ap.add_argument("--camera", metavar="SPEC", help="enable continuous camera mode: /dev/video0, a camera index, or replay:PATH (a recorded video or a folder of photos; shown as a replay, never as live)")
+    ap.add_argument("--camera-fps", type=float, default=2.0, help="frames scored per second (default 2); slower inference skips frames, it never queues them")
+    ap.add_argument("--camera-size", default="640x480", help="requested capture size (default 640x480)")
+    ap.add_argument("--replay-hold", type=float, default=1.0, help="seconds each photo is shown when replaying a folder")
+    ap.add_argument("--no-replay-loop", action="store_true", help="stop at the end of the replay instead of looping")
     args = ap.parse_args()
     dev = "cuda" if torch.cuda.is_available() else "cpu"
     ours = Path(args.ours[5:]) if args.ours.startswith("ckpt:") else None
@@ -183,10 +243,25 @@ def main():
     if not (HERE / "web" / "bundle" / "bundle.json").exists():
         print("Note: no sample homes in demo/web/bundle; the page opens on 'Your own cat' (sample homes are optional, see README).")
     emb = Embedder(names, dev, args.calibrate)
-    srv = ThreadingHTTPServer((args.host, args.port), make_handler(emb))
+    cam = None
+    if args.camera:
+        import camera
+        w, h = (int(v) for v in args.camera_size.lower().split("x"))
+        src = camera.make_source(args.camera, size=(w, h), loop=not args.no_replay_loop, hold=args.replay_hold)
+        gpu = (lambda: {"gpu_allocated_mb": round(torch.cuda.memory_allocated() / 2**20, 1), "gpu_reserved_mb": round(torch.cuda.memory_reserved() / 2**20, 1)}) if dev == "cuda" else None
+        cam = camera.CameraService(emb, src, fps=args.camera_fps, gpu_stats=gpu, device=dev)
+        print(f"Camera mode: {src.label} at {args.camera_fps:g} scored frames/s (starts when you press Start in the page).")
+    srv = ThreadingHTTPServer((args.host, args.port), make_handler(emb, cam))
     shown = "localhost" if args.host in ("127.0.0.1", "0.0.0.0") else args.host
     print(f"WhoCat demo on http://{shown}:{args.port}  (device: {dev}). Ctrl+C to stop.")
-    srv.serve_forever()
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if cam:
+            cam.stop("Server stopped")
+        srv.server_close()
 
 
 if __name__ == "__main__":
