@@ -24,6 +24,8 @@
     sample: { home: 0, enrol: [], memory: [], groups: [], visitor: null },
     mine: { enrol: [], memory: [], tests: [], strangers: [], visitor: null, labels: {}, sampleHome: {} },
     tryCam: "clean",
+    // continuous camera (server-side camera or replay): see the "continuous camera" section below
+    cm: { cfg: null, status: null, recs: [], byId: new Map(), since: 0, epoch: null, polling: false, started: false, timer: null, fails: 0, pin: null, rtt: 0, renderMs: 0 },
   };
   const ctx = () => (S.mode === "mine" ? S.mine : S.sample);
   const embCache = new Map();
@@ -37,7 +39,7 @@
   function emb(src, model, variant) {
     const key = `${src}|${model}|${variant}`;
     if (!embCache.has(key)) {
-      const rec = S.bundle.images[src] || S.uploads.find(u => u.src === src);
+      const rec = S.bundle.images[src] || S.uploads.find(u => u.src === src) || S.cm.byId.get(src);
       if (!rec || !rec.emb[model]) return null;
       embCache.set(key, decode(rec.emb[model][variant]));
     }
@@ -388,6 +390,7 @@
     renderTryMemory();
     if (!pendingCrop && v && !u) $("#crop-review").hidden = true;
     if (!pendingCrop && u && reviewPurpose === "visit") showCropReview(u, "visit", false, S.tryCam);
+    renderLive();
   }
 
   function tryDoorCard(door) {
@@ -534,6 +537,7 @@
   }
   function scrollToResult() { $("#visit-card").scrollIntoView({ behavior: reduced() ? "auto" : "smooth", block: "start" }); }
   function resetTry() {
+    liveReset();
     const mineSrcs = new Set([...S.mine.enrol.map(e => e.src), ...S.mine.tests]);
     S.uploads = S.uploads.filter(u => !mineSrcs.has(u.src));
     for (const k of [...embCache.keys()]) if (k.startsWith("upload-")) embCache.delete(k);
@@ -944,6 +948,269 @@
     finally { btn.removeAttribute("aria-busy"); btn.textContent = "Use this photo"; }
   }
 
+  // ---------- continuous camera ----------
+  /* The server (demo/camera.py) reads a camera or a replay, scores sampled frames with both models and returns
+     embeddings. Each frame is decided here with the same decide() as a photo. Real camera frames are scored
+     as they are ("clean"): no synthetic door-camera degradation is added on top.
+     How the frames of one visit become a visitor-level result is EXPERIMENTAL and has not been evaluated; the
+     single-photo numbers in the paper do not apply to it. Only the newest `window` scored frames from the last
+     `maxAgeMs` count. Fewer than `minScored` of them, or `missRun` frames in a row without a scored face, means
+     waiting. Otherwise the door opens only if at least `needOpen` of those frames opened it. */
+  const CAM = { pollMs: 300, keep: 12, staleMs: 3000, failsDown: 3, agg: { window: 5, minScored: 3, needOpen: 3, maxAgeMs: 5000, missRun: 3 } };
+  const STATE_WORD = { scored: "scored", no_face: "no cat face", multiple_faces: "several faces", error: "error" };
+
+  /* items: oldest first, each { state, ageMs, open } where open is true/false for a scored frame and null otherwise. */
+  function aggregate(items, A = CAM.agg) {
+    const recent = items.filter(i => i.ageMs <= A.maxAgeMs);
+    if (!recent.length) return { state: "waiting", why: "no recent frames", n: 0, open: 0 };
+    const tail = recent.slice(-A.missRun);
+    if (tail.length >= A.missRun && tail.every(i => i.state !== "scored")) {
+      const multi = tail[tail.length - 1].state === "multiple_faces";
+      return { state: "waiting", why: multi ? "several faces in view" : tail[tail.length - 1].state === "error" ? "frames could not be processed" : "no cat face in view", n: 0, open: 0 };
+    }
+    const scored = recent.filter(i => i.state === "scored" && i.open !== null).slice(-A.window);
+    if (scored.length < A.minScored) return { state: "waiting", why: `${scored.length} of ${A.minScored} scored frames so far`, n: scored.length, open: scored.filter(i => i.open).length };
+    const open = scored.filter(i => i.open).length;
+    return { state: open >= A.needOpen ? "open" : "closed", n: scored.length, open };
+  }
+
+  async function camApi(path, body) {
+    const res = await fetch("api/camera/" + path, body === undefined ? { cache: "no-store" } : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const out = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(out.error || "The camera request failed.");
+    return out;
+  }
+  const camAge = (r, now = performance.now()) => r.age_ms + (now - r.arrivedAt);   // how old this result is right now, by this browser's clock
+  function camPurge() {
+    const cm = S.cm;
+    for (const k of [...embCache.keys()]) if (k.startsWith("cam-")) embCache.delete(k);
+    cm.byId.clear(); cm.recs = []; cm.pin = null; cm.since = 0;
+  }
+  function camIngest(r, tRecv) {
+    const cm = S.cm;
+    r.id = "cam-" + r.seq; r.arrivedAt = tRecv;
+    cm.since = Math.max(cm.since, r.seq);
+    if (r.state === "scored") cm.byId.set(r.id, r);
+    cm.recs.push(r);
+    while (cm.recs.length > CAM.keep) {
+      const old = cm.recs.shift();
+      cm.byId.delete(old.id);
+      for (const m of ["ours", "petface"]) embCache.delete(`${old.id}|${m}|clean`);
+    }
+    return r;
+  }
+  const camView = () => { const cm = S.cm; return (cm.pin && cm.recs.find(r => r.seq === cm.pin)) || cm.recs[cm.recs.length - 1] || null; };
+  const camDec = (rec, door) => (rec && rec.state === "scored" && tryReady() && installed(door.model) ? decide(rec.id, door, "clean", S.mine, true) : null);
+  const camItems = door => { const now = performance.now(); return S.cm.recs.map(r => ({ state: r.state, ageMs: camAge(r, now), open: r.state === "scored" ? (camDec(r, door) ? camDec(r, door).open : null) : null })); };
+
+  /* Whether anything on screen may be read as current. Anything but "ok" means: show no door decision. */
+  function camHealth() {
+    const cm = S.cm, st = cm.status, src = st && st.source;
+    if (!cm.polling) {
+      if (!cm.started) return { kind: "idle", msg: "Not started. Press Start to read the camera.", short: "Not running" };
+      const why = st && st.stopped_reason && st.stopped_reason !== "Stopped" ? st.stopped_reason : "Stopped. The camera is released and no frames are being scored.";
+      return { kind: "stopped", msg: why, short: "Stopped" };
+    }
+    if (cm.fails >= CAM.failsDown) return { kind: "unreachable", msg: "The server is not answering. Nothing shown here is current.", short: "Server not answering" };
+    if (src && src.state !== "streaming") {
+      const msg = { opening: "Opening the camera…", disconnected: `The camera is disconnected${src.detail ? " (" + src.detail + ")" : ""}. It will be picked up again if it comes back.`,
+        stalled: "The camera has stopped delivering frames.", ended: "The replay has finished." }[src.state] || `Camera state: ${src.state}.`;
+      return { kind: "source", msg, short: src.state === "opening" ? "Opening the camera" : "Camera not delivering frames" };
+    }
+    const last = cm.recs[cm.recs.length - 1];
+    if (!last) return { kind: "starting", msg: "Waiting for the first frame…", short: "Waiting for the first frame" };
+    const age = camAge(last);
+    if (age > CAM.staleMs) return { kind: "stale", msg: `No new result for ${(age / 1000).toFixed(1)} s. The last decision is not current.`, short: "No current result" };
+    return { kind: "ok", msg: "", short: "" };
+  }
+
+  async function liveStart() {
+    const cm = S.cm;
+    if (cm.polling) return;
+    camPurge(); cm.fails = 0; cm.status = null; cm.started = true;
+    try {
+      const st = await camApi("start", {});
+      cm.epoch = st.epoch; cm.status = st; cm.polling = true;
+      livePoll();
+    } catch (err) { cm.started = false; toast(err.message || "Could not start the camera."); }
+    renderLive();
+  }
+  async function liveStop() {
+    const cm = S.cm;
+    cm.polling = false; clearTimeout(cm.timer);
+    try { cm.status = await camApi("stop", {}); } catch { /* the page already treats it as stopped */ }
+    renderLive();
+  }
+  function liveReset() {
+    const cm = S.cm;
+    cm.polling = false; cm.started = false; clearTimeout(cm.timer);
+    camPurge(); cm.status = null; cm.fails = 0;
+    if (cm.cfg) camApi("reset", {}).catch(() => {});
+    renderLive();
+  }
+  async function livePoll() {
+    const cm = S.cm;
+    clearTimeout(cm.timer);
+    if (!cm.polling) return;
+    const t0 = performance.now();
+    let newest = null;
+    try {
+      const res = await fetch(`api/camera/results?since=${cm.since}&epoch=${cm.epoch || ""}`, { cache: "no-store" });
+      const out = await res.json();
+      if (!res.ok) throw new Error(out.error || "bad answer");
+      const t1 = performance.now();
+      if (!cm.polling) return;   // Stop or Reset was pressed while this request was in flight
+      if (cm.epoch && out.epoch !== cm.epoch) camPurge();   // the server was restarted
+      cm.epoch = out.epoch; cm.status = out.status; cm.fails = 0; cm.rtt = t1 - t0;
+      for (const r of out.results) newest = camIngest(r, t1);
+      if (!out.status.running) cm.polling = false;   // stopped on the server: idle timeout, shutdown or another tab
+    } catch { cm.fails++; }
+    const t2 = performance.now();
+    renderLive();
+    cm.renderMs = performance.now() - t2;
+    if (newest) { newest.shownMs = Math.round(newest.age_ms + (performance.now() - newest.arrivedAt)); renderLiveFacts(); }
+    if (cm.polling) cm.timer = setTimeout(livePoll, CAM.pollMs);
+  }
+
+  async function livePromote(rec, purpose) {
+    try {
+      const out = await camApi("frame", { seq: rec.seq });
+      if (purpose === "enrol" && S.mine.enrol.length >= 3) return toast("Three enrolment photos are already in. Remove one to replace it.");
+      const src = `upload-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      acceptPhoto({ src, originalUrl: out.original, dataUrl: out.crop, doorUrl: out.door_crop, emb: out.emb, found: true }, purpose);
+    } catch (err) { toast(err.message || "Could not use that frame."); }
+  }
+
+  const cache = (el, html) => { if (el._html !== html) { el._html = html; el.innerHTML = html; } };   // do not rebuild identical markup: it would re-announce to screen readers
+  function liveDoorHtml(door, health, view) {
+    const head = `<header><h3>${TRY_NAME[door.model]}</h3><p>${S.bundle.models[door.model].detail}, full door rule. Simulated door: nothing is connected to a cat flap.</p></header>`;
+    const idle = (msg, note = "") => `${head}<div class="dverdict idle"><span class="dicon">${MARK.skip}</span><span>${msg}</span></div>${note ? `<p class="cnote flush">${note}</p>` : ""}`;
+    if (!installed(door.model)) return idle("Model not installed", "This model is not on this server, so this side has no result.");
+    if (!tryReady()) return idle("Waiting for three enrolment photos");
+    if (health.kind !== "ok") return idle(health.short, "No door decision is shown while the results are not current.");
+    // the checks of the frame on show (the latest, or the one picked below)
+    const d = camDec(view, door);
+    let frame = "";
+    if (view && view.state !== "scored") frame = `<p class="cnote flush">Frame ${view.frame_id} was not scored: ${STATE_WORD[view.state]}.</p>`;
+    else if (d) {
+      const top = d.sims[0], diff = top ? d.so - top.s : 0;
+      frame = `<div class="dcheck"><div class="dcheck-head"><span class="cmark" data-state="${d.pass1 ? "pass" : "fail"}">${d.pass1 ? MARK.pass : MARK.fail}</span><span class="cname">Frame ${view.frame_id}: resident similarity</span><span class="cval">${fmt3(d.so)} ${d.pass1 ? "&gt;" : "≤"} ${fmt3(d.t)}</span></div></div>
+        <div class="dcheck ${d.useMem ? "" : "skipped"}"><div class="dcheck-head"><span class="cmark" data-state="${d.pass2 === null ? "skip" : d.pass2 ? "pass" : "fail"}">${d.pass2 === null ? MARK.skip : d.pass2 ? MARK.pass : MARK.fail}</span><span class="cname">Frame ${view.frame_id}: resident vs closest neighbour</span><span class="cval">${d.useMem ? `${signed3(diff)} ${d.pass2 ? "&gt;" : "≤"} ${signed3(d.m)}` : "not checked"}</span></div></div>
+        <p class="cnote flush">This frame alone: <b>${d.open ? "would open" : "would stay closed"}</b>.${d.useMem ? "" : " " + (S.mine.memory.length ? "The remembered neighbours are this same photo." : "No neighbour remembered yet.")}</p>`;
+    }
+    const agg = aggregate(camItems(door));
+    if (agg.state === "waiting") return idle(`Waiting: ${agg.why}`, `Experimental visitor rule: it needs ${CAM.agg.minScored} recent scored frames before it shows a decision.`) + frame;
+    const open = agg.state === "open";
+    return `${head}<div class="dverdict ${open ? "open" : "closed"}"><span class="dicon">${open ? MARK.enter : MARK.lock}</span><span class="dsentence">${open ? "Door would open" : "Door stays closed"}</span></div>
+      <p class="cnote flush"><b>Visitor result:</b> ${agg.open} of the last ${agg.n} scored frames open the door (needs ${CAM.agg.needOpen}). Experimental rule, not evaluated.</p>${frame}`;
+  }
+
+  function liveChip(rec, view) {
+    const ds = TRY_DOORS.map(dr => camDec(rec, dr));
+    const word = d => (d ? (d.open ? "open" : "closed") : "no result");
+    const b = document.createElement("button"); b.type = "button"; b.className = "thumb-btn live-chip";
+    if (view && rec.seq === view.seq) b.setAttribute("aria-current", "true");
+    b.setAttribute("aria-label", `Frame ${rec.frame_id} at ${rec.t_iso}: ${STATE_WORD[rec.state]}${rec.state === "scored" ? `. PetFace ${word(ds[0])}, WhoCat ${word(ds[1])}` : ""}`);
+    const tag = { no_face: "no face", multiple_faces: "2+ faces", error: "error" }[rec.state] || "";
+    const dot = d => (d ? (d.open ? "open" : "closed") : "none");
+    const thumb = (rec.state === "scored" && rec.crop) || rec.frame;
+    b.innerHTML = `${thumb ? `<img src="${thumb}" alt="">` : '<span class="empty-face">no image</span>'}${tag ? `<span class="tag">${tag}</span>` : ""}${rec.state === "scored" ? `<span class="dots" aria-hidden="true"><i class="${dot(ds[0])}"></i><i class="${dot(ds[1])}"></i></span>` : ""}`;
+    b.addEventListener("click", () => { S.cm.pin = rec.seq; renderLive(); });
+    return b;
+  }
+
+  function renderLiveFacts() {
+    const cm = S.cm, st = cm.status, view = camView(), src = st && st.source, t = view && view.timing;
+    const ms = v => (v === undefined || v === null ? "–" : `${Math.round(v)} ms`);
+    const mem = st && st.memory;
+    const rows = [
+      ["Source", src ? `${src.kind === "replay" ? "REPLAY" : "Live camera"}: ${src.label}${src.width ? `, ${src.width}×${src.height}` : ""}, ${src.state}` : "–"],
+      ["Capture", src && src.state === "streaming" ? `${src.capture_fps} frames/s from the camera` : "–"],
+      ["Scored", st ? `${st.effective_fps} frames/s now (target ${st.target_fps}); ${st.processed} scored, ${st.skipped} skipped to stay current` : "–"],
+      ["This frame", t ? `waited ${ms(t.capture_wait_ms)} for pickup · detection ${ms(t.detect_ms)} · both models ${ms(t.embed_ms)} · server total ${ms(t.server_total_ms)}` : "–"],
+      ["Browser", view && view.shownMs !== undefined ? `result was ${view.shownMs} ms old when drawn · poll ${Math.round(cm.rtt)} ms · draw ${Math.round(cm.renderMs)} ms` : "–"],
+      ["Memory", mem ? `server process ${mem.rss_mb ?? "–"} MB${mem.gpu_allocated_mb !== undefined ? ` · GPU tensors ${mem.gpu_allocated_mb} MB (${mem.gpu_reserved_mb} MB reserved)` : ""}` : "–"],
+    ];
+    cache($("#live-facts"), rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join(""));
+  }
+
+  function renderLive() {
+    const card = $("#live-card"), cm = S.cm;
+    card.hidden = !cm.cfg;
+    if (!cm.cfg || S.mode !== "mine" || !S.live) return;
+    if (cm.pin && !cm.recs.some(r => r.seq === cm.pin)) cm.pin = null;
+    const health = camHealth(), view = camView(), replay = cm.cfg.kind === "replay";
+    $("#live-start").disabled = cm.polling; $("#live-stop").disabled = !cm.polling;
+    const src = $("#live-source");
+    src.className = "source " + (replay ? "replay" : "live");
+    src.textContent = replay
+      ? `REPLAY of a recording (${cm.cfg.label}). This is not live camera footage and it is not a live cat.`
+      : `Live camera: ${cm.cfg.label}, read by the computer running the server. A photo or a screen held up to it is scored like any other face; there is no check that the cat is real.`;
+    const alert = $("#live-alert");
+    alert.hidden = health.kind === "ok" || health.kind === "idle";
+    alert.className = "live-alert" + (["unreachable", "source", "stale"].includes(health.kind) ? " bad" : "");
+    alert.textContent = health.msg;
+
+    // the frame and the crop that was scored
+    const fi = $("#live-frame"), ci = $("#live-crop"), cur = view ? view.seq : 0;
+    if (!view) {
+      $("#live-frame-box").dataset.seq = "";
+      fi.hidden = ci.hidden = true; $("#live-frame-empty").hidden = false; $("#live-crop-empty").hidden = false;
+      $("#live-frame-empty").textContent = cm.polling ? "Waiting for the first frame…" : "No frame yet";
+      $("#live-crop-empty").textContent = "Nothing scored yet";
+      $("#live-frame-cap").textContent = ""; $("#live-crop-cap").textContent = ""; $("#live-boxes").replaceChildren();
+      $("#live-status").textContent = "";
+    } else if ($("#live-frame-box").dataset.seq !== String(cur)) {
+      $("#live-frame-box").dataset.seq = String(cur);
+      fi.hidden = !view.frame; $("#live-frame-empty").hidden = !!view.frame;
+      if (view.frame) fi.src = view.frame; else $("#live-frame-empty").textContent = "No image for this frame";
+      fi.alt = `Camera frame ${view.frame_id}`;
+      const boxes = view.boxes.map((b, i) => {
+        const d = document.createElement("div");
+        d.className = "live-box" + (i === view.chosen ? " chosen" : " other") + (view.state === "multiple_faces" || view.state === "error" ? " skipped" : "");
+        d.style.cssText = `left:${(100 * b[0]) / view.frame_w}%;top:${(100 * b[1]) / view.frame_h}%;width:${(100 * b[2]) / view.frame_w}%;height:${(100 * b[3]) / view.frame_h}%`;
+        return d;
+      });
+      $("#live-boxes").replaceChildren(...boxes);
+      const scored = view.state === "scored" && !!view.crop;
+      ci.hidden = !scored; $("#live-crop-empty").hidden = scored;
+      if (scored) { ci.src = view.crop; ci.alt = "224 by 224 crop scored by the models"; }
+      $("#live-crop-empty").textContent = { no_face: "Not scored: no cat face detected", multiple_faces: "Not scored: several cat faces", error: "Not scored: processing error" }[view.state] || "";
+      $("#live-frame-cap").textContent = `${cm.pin ? "Earlier frame" : "Latest frame"} ${view.frame_id} · captured ${view.t_iso} (clock of the computer running the server)`;
+      $("#live-crop-cap").textContent = scored ? "The crop both models scored (clear, as captured)" : "";
+      $("#live-status").textContent = { scored: "Detector: one cat face found. The crop was scored.", no_face: "Detector: no cat face found. This frame was not scored and no centre crop is used.",
+        multiple_faces: "Detector: several cat faces of similar size. This frame was not scored, because it is unclear which cat is meant.", error: `Frame could not be processed${view.error ? " (" + view.error + ")" : ""}.` }[view.state];
+    }
+    renderLiveFacts();
+
+    const wrap = $("#live-doors");
+    if (!wrap.children.length) TRY_DOORS.forEach(() => wrap.append(Object.assign(document.createElement("article"), { className: "door-card try-door" })));
+    TRY_DOORS.forEach((door, i) => {
+      const el = wrap.children[i];
+      el.className = "door-card try-door" + (door.model === "ours" ? " ours" : "");
+      cache(el, liveDoorHtml(door, health, view));
+    });
+
+    // the individual frames, newest first
+    const strip = $("#live-strip"), key = [cm.recs.map(r => r.seq).join(), cm.pin, tryReady(), S.mine.memory.length, S.mine.enrol.length].join("|");
+    if (strip._key !== key) {
+      strip._key = key;
+      const pick = $(".pick-thumbs", strip); pick.replaceChildren(...[...cm.recs].reverse().map(r => liveChip(r, view)));
+      $("#live-strip-label").hidden = !cm.recs.length;
+      const act = $("#live-actions"); act.replaceChildren();
+      if (view && cm.recs.length) {
+        if (cm.pin) { const b = Object.assign(document.createElement("button"), { type: "button", className: "btn", textContent: "Back to the latest frame" }); b.addEventListener("click", () => { cm.pin = null; renderLive(); }); act.append(b); }
+        if (view.state === "scored") {
+          const mk = (text, purpose) => { const b = Object.assign(document.createElement("button"), { type: "button", className: "btn", textContent: text }); b.addEventListener("click", () => livePromote(view, purpose)); act.append(b); };
+          if (tryReady()) mk("Use this frame as the visitor", "visit");
+          else if (S.mine.enrol.length < 3) mk(`Add this frame as enrolment photo ${S.mine.enrol.length + 1} of 3`, "enrol");
+        }
+      }
+    }
+  }
+
+  if (window.__WHOCAT_TEST__) Object.assign(window.__WHOCAT_TEST__, { aggregate, CAM, S, camHealth, liveStart, liveStop, liveReset, livePoll, renderLive, camDec, camAge, embCache });
+
   // ---------- start ----------
   async function start() {
     $("#crop-retry-file").addEventListener("change", async ev => {
@@ -981,7 +1248,7 @@
     if (location.protocol !== "file:") try {
       const h = await fetch("api/health", { cache: "no-store" });
       const hj = h.ok ? await h.json() : {};
-      S.live = hj.ok === true; S.liveModels = hj.models || null;
+      S.live = hj.ok === true; S.liveModels = hj.models || null; S.cm.cfg = hj.camera || null;
     } catch { S.live = false; }
     const chip = $("#mode-chip"); chip.hidden = false;
     chip.textContent = S.live ? "Live: the models are running on this computer" : S.hasSamples ? `${S.bundle.homes.length} sample homes, scored by the trained models` : "Start demo/server.py to use the models";
@@ -1014,6 +1281,8 @@
     wireSeg($("#cam-seg"), S.cam, v => { S.cam = v; renderStage(); renderVisits(); });
     wireSeg($("#try-cam"), S.tryCam, v => { S.tryCam = v; renderTry(); });
     $("#try-reset").addEventListener("click", resetTry);
+    $("#live-start").addEventListener("click", liveStart);
+    $("#live-stop").addEventListener("click", liveStop);
     $("#mem-switch").addEventListener("change", ev => { S.memOn = ev.target.checked; renderAll(); });
 
     $$("[data-capture]").forEach(b => b.addEventListener("click", () => openCamera(b.dataset.capture)));
