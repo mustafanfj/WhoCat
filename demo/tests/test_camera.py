@@ -437,10 +437,11 @@ class CameraDisconnect(unittest.TestCase):
         svc = camera.CameraService(emb, src, fps=10)
         self.addCleanup(svc.stop)
         svc.start()
-        time.sleep(0.5)
+        time.sleep(0.5)   # time for the worker to (wrongly) produce frames
+        # The source retries every 0.05 s, so it moves between "opening" and "disconnected": wait for the latter.
+        self.assertTrue(wait_for(lambda: svc.results(0)["status"]["source"]["state"] == "disconnected"))
         r = svc.results(0)
         self.assertEqual(r["results"], [])
-        self.assertEqual(r["status"]["source"]["state"], "disconnected")
         self.assertTrue(r["status"]["running"])
 
 
