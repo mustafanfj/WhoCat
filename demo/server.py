@@ -67,6 +67,9 @@ class Embedder:
             sys.exit(f"Could not load the cat-face detector: {CASCADE}")
         self.crop_cfg = load_crop_calibration(recalibrate)
         self.lock = threading.Lock()   # one request on the GPU at a time
+        # cv2.CascadeClassifier is not safe to share between threads: concurrent detectMultiScale calls silently
+        # return wrong boxes. Uploads (one HTTP thread each) and the camera worker all detect, so serialise it.
+        self.detect_lock = threading.Lock()
 
     def face(self, img):
         rgb = np.asarray(img.convert("RGB"))
@@ -78,7 +81,8 @@ class Embedder:
         g = cv2.equalizeHist(cv2.cvtColor(small, cv2.COLOR_BGR2GRAY))
         c = self.crop_cfg
         mp = int(c.get("min_face_px", 40))
-        boxes = self.cc.detectMultiScale(g, scaleFactor=c.get("scale_factor", 1.05), minNeighbors=int(c.get("min_neighbors", 3)), minSize=(mp, mp))
+        with self.detect_lock:
+            boxes = self.cc.detectMultiScale(g, scaleFactor=c.get("scale_factor", 1.05), minNeighbors=int(c.get("min_neighbors", 3)), minSize=(mp, mp))
         if len(boxes) == 0:
             s = min(h, w)
             y0, x0 = (h - s) // 2, (w - s) // 2
