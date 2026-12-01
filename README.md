@@ -136,6 +136,6 @@ Code: MIT (see [LICENSE](LICENSE)). The PetFace dataset and model weights keep t
 
 ## Run on an edge device (Jetson)
 
-The demo, including the continuous camera mode, can run on a Jetson Orin Nano, natively or in Docker.
-The copy and backup steps, both install paths and the validation checklist are in [`deploy/README.md`](deploy/README.md).
-The door is simulated and there is no anti-spoofing.
+The demo also runs as a live camera pipeline on a laptop or an NVIDIA Jetson Orin Nano, in Docker:
+camera → cat-face detector → WhoCat and PetFace embeddings on the GPU → live door decision in the page.
+The pipeline, the setup and the commands are in [`deploy/README.md`](deploy/README.md).
