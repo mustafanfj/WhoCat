@@ -134,10 +134,8 @@ edge/        work in progress, not in the reports
 
 Code: MIT (see [LICENSE](LICENSE)). The PetFace dataset and model weights keep their own non-commercial research licence; the example faces in the figures come from PetFace.
 
-## Camera mode and the Jetson
+## Run on an edge device (Jetson)
 
-The live server can also score a camera, or a recorded replay clip, a few frames per second with the same detector,
-models and thresholds. The design, commands and what has been tested are in
-[`demo/CAMERA_MODE.md`](demo/CAMERA_MODE.md). Running it on the Jetson Orin Nano, natively or in Docker, is in
-[`deploy/README.md`](deploy/README.md). The visitor rule is experimental, there is no anti-spoofing, and the door is
-simulated.
+The demo, including the continuous camera mode, can run on a Jetson Orin Nano, natively or in Docker.
+The copy and backup steps, both install paths and the validation checklist are in [`deploy/README.md`](deploy/README.md).
+The door is simulated and there is no anti-spoofing.
