@@ -22,7 +22,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 import torch
-from PIL import Image
+from PIL import Image, ImageOps
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -59,7 +59,12 @@ class Embedder:
             m = build(name).eval().to(device)
             self.models[key] = m
             print("loaded", key, name)
+        if not hasattr(cv2, "CascadeClassifier"):
+            sys.exit(f"OpenCV {cv2.__version__} has no cat-face detector (OpenCV 5 removed cv2.CascadeClassifier).\n"
+                     'Install OpenCV 4 in this environment:  pip install "opencv-python-headless<5"')
         self.cc = cv2.CascadeClassifier(str(CASCADE))
+        if self.cc.empty():
+            sys.exit(f"Could not load the cat-face detector: {CASCADE}")
         self.crop_cfg = load_crop_calibration(recalibrate)
         self.lock = threading.Lock()   # one request on the GPU at a time
 
@@ -108,8 +113,9 @@ class Embedder:
 
 def data_url(img):
     buf = io.BytesIO()
-    img.save(buf, format="JPEG", quality=88)
-    return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
+    # Lossless preview: these are the pixels passed to the model transform.
+    img.save(buf, format="PNG")
+    return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
 
 
 def make_handler(emb):
@@ -139,10 +145,10 @@ def make_handler(emb):
                     return self._json(413, {"error": "That photo is larger than 15 MB."})
                 req = json.loads(self.rfile.read(n))
                 raw = base64.b64decode(req["image"].split(",", 1)[-1])
-                img = Image.open(io.BytesIO(raw))
+                img = ImageOps.exif_transpose(Image.open(io.BytesIO(raw))).convert("RGB")
                 face, found = emb.face(img)
                 door = degrade(face, "door", seed=0).convert("RGB")   # the same copy embed() scores
-                return self._json(200, {"crop": data_url(face), "door_crop": data_url(door), "face_found": found, "emb": emb.embed(face)})
+                return self._json(200, {"original": data_url(img.convert("RGB")), "crop": data_url(face), "door_crop": data_url(door), "face_found": found, "emb": emb.embed(face)})
             except Exception as ex:  # noqa: BLE001
                 return self._json(400, {"error": f"Could not read that photo ({type(ex).__name__})."})
 
