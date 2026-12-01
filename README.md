@@ -5,6 +5,8 @@ WhoCat measures how often cat face models get this wrong, trains a model that ge
 
 **Live demo:** test the door with your own cat's photos or webcam in about five minutes, no training needed ([try it](#try-the-live-demo))
 
+**Edge AI:** the same door runs live on an NVIDIA Jetson Orin Nano with a USB camera, in Docker ([details](#live-camera-and-edge-ai))
+
 ![WhoCat overview: training with coat-aware batches and door/night augmentation, and the two-check door rule](figures/method.png)
 
 ## Results
@@ -80,6 +82,22 @@ On Windows, if `python` is not found, use `py` instead (`py demo/server.py`). If
 
 Everything is computed on your computer; photos are never saved or sent anywhere. More detail in [demo/README.md](demo/README.md).
 
+## Live camera and edge AI
+
+The door can also watch a camera instead of single photos, on a laptop or on an NVIDIA Jetson Orin Nano at the door:
+
+```
+camera → cat-face detector → WhoCat and PetFace embeddings (GPU) → door decision, updated live in the page
+```
+
+| Runs on | Start | Camera |
+|---|---|---|
+| Laptop | `python demo/server.py --camera 0` | Webcam, or `--camera replay:demo/replay/ginger_cat_replay.mp4` for the recorded clip |
+| Laptop, Docker | `docker compose -f deploy/laptop/compose.yaml up --build` | Recorded clip, CPU |
+| Jetson Orin Nano, Docker | `docker compose -f deploy/jetson/compose.yaml up -d --build` | USB camera, GPU, starts again after a reboot |
+
+Then open http://localhost:8123 → **Try your cat** → enrol three photos → **Continuous camera** → **Start**. The pipeline diagram, setup and settings are in [`deploy/README.md`](deploy/README.md).
+
 ## Reproducing the paper
 
 The code expects this layout (or set `WHOCAT_ROOT` to the project folder):
@@ -121,25 +139,19 @@ Our runs used one training seed (0); results for every experiment are in [`resul
 ```
 whocat/      library: data, protocols, samplers, losses, degradations, models, metrics
 scripts/     numbered experiment scripts and train.py
-demo/        door simulator: web page, bundle exporter, live server
+demo/        door simulator: web page, bundle exporter, live server and camera mode
+deploy/      Docker images for a laptop and the Jetson Orin Nano
 results/     result tables (CSV and Markdown) behind every number in the papers
 figures/     figures from the papers
 paper/       the two reports (PDF)
 edge/        work in progress, not in the reports
 ```
 
-
-
 ## Licence
 
-Code: MIT (see [LICENSE](LICENSE)). The PetFace dataset and model weights keep their own non-commercial research licence; the example faces in the figures come from PetFace.
+- **Code:** MIT (see [LICENSE](LICENSE)).
+- **PetFace dataset and PetFace's released cat model:** owned by the PetFace authors and licensed by them for non-commercial research only ([PetFace, ECCV 2024](https://dahlian00.github.io/PetFacePage/)). They are not covered by the MIT licence.
+- **Material derived from PetFace:** our trained weights (`weights/`), the sample homes (`demo/web/bundle/`) and the example faces in `figures/` and the papers were made from PetFace data. Use them only for non-commercial research, under PetFace's terms; do not use them commercially or redistribute them outside research.
+- **Demo recording:** `demo/replay/ginger_cat_replay.mp4` was recorded by the authors.
 
-## Demo, live camera and edge AI
-
-| What | How to start | Guide |
-|---|---|---|
-| **Photo demo** | `python demo/server.py`, then open http://localhost:8123 | [`demo/README.md`](demo/README.md) |
-| **Live camera** | `python demo/server.py --camera 0` (webcam) or `--camera replay:demo/replay/ginger_cat_replay.mp4` (recorded clip) | [`demo/README.md`](demo/README.md) |
-| **Edge AI (Jetson Orin Nano)** | `docker compose -f deploy/jetson/compose.yaml up -d --build`, GPU and USB camera | [`deploy/README.md`](deploy/README.md) |
-
-Live pipeline: camera → cat-face detector → WhoCat and PetFace embeddings on the GPU → door decision in the page, updated a few times per second.
+Check PetFace's licence for the exact terms before reusing any of the data or weights.
