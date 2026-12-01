@@ -10,7 +10,7 @@ FROM nvcr.io/nvidia/l4t-jetpack:r36.4.0
 
 ENV DEBIAN_FRONTEND=noninteractive PIP_DISABLE_PIP_VERSION_CHECK=1 PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 RUN apt-get update \
- && apt-get install -y --no-install-recommends python3 python3-pip libgl1 libglib2.0-0 \
+ && apt-get install -y --no-install-recommends python3 python3-pip libgl1 libglib2.0-0 libopenblas0 \
  && rm -rf /var/lib/apt/lists/*
 
 # Same versions as the verified native deployment (JETSON_ORIN_NANO_DEPLOYMENT.md).
