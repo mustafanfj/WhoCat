@@ -22,7 +22,8 @@
     uploads: [],
     tour: 0, board: "here",
     sample: { home: 0, enrol: [], memory: [], groups: [], visitor: null },
-    mine: { enrol: [], memory: [], tests: [], strangers: [], visitor: null },
+    mine: { enrol: [], memory: [], tests: [], strangers: [], visitor: null, labels: {}, sampleHome: {} },
+    tryCam: "clean",
   };
   const ctx = () => (S.mode === "mine" ? S.mine : S.sample);
   const embCache = new Map();
@@ -58,7 +59,7 @@
 
   /* The door rule of the paper: admit if s_o > t and (with memory) s_o - max_j s_nj > m.
      The plain door has only the first check, with t set so that 1% of random cats get in. */
-  function decide(src, door, cam = S.cam, c = ctx()) {
+  function decide(src, door, cam = S.cam, c = ctx(), memOn = S.memOn) {
     const cfg = S.bundle.models[door.model];
     const enrolled = c.enrol.filter(e => e.on).map(e => e.src);
     if (!enrolled.length || !src) return null;
@@ -72,10 +73,10 @@
     const mem = c.memory.filter(n => n.on && n.stored !== src && emb(n.stored, door.model, "clean"));
     const sims = mem.map(n => ({ n, s: dot(x, emb(n.stored, door.model, "clean")) })).sort((a, b) => b.s - a.s);
     const pass1 = so > t;
-    const useMem = full && S.memOn && sims.length > 0 && m !== null && m !== undefined;
+    const useMem = full && memOn && sims.length > 0 && m !== null && m !== undefined;
     let why2 = "";
     if (!full) why2 = "This door has no second check.";
-    else if (!S.memOn) why2 = "Neighbour memory is switched off.";
+    else if (!memOn) why2 = "Neighbour memory is switched off.";
     else if (!sims.length) why2 = "No neighbour remembered yet.";
     const pass2 = useMem ? so - sims[0].s > m : null;
     const open = pass1 && (pass2 === null || pass2);
@@ -150,10 +151,7 @@
   /* Each home with all its enrolment photos and every neighbour remembered, as in the paper. */
   function decideIn(h, src, door, cam) {
     const c = { enrol: h.enrol.map(src => ({ src, on: true })), memory: h.neighbours.map((n, j) => ({ label: `Neighbour ${LETTERS[j]}`, stored: n.stored, on: true })) };
-    const mem = S.memOn; S.memOn = true;
-    const d = decide(src, door, cam, c);
-    S.memOn = mem;
-    return d.open;
+    return decide(src, door, cam, c, true).open;
   }
   const scoreCache = new Map();
   function scoreAll(door) {
@@ -201,9 +199,9 @@
         doors: [FULL("petface"), FULL("ours")], cam: "door", at: ownDoor },
       { title: "Try it with your own cat",
         body: S.live
-          ? "Take one to three photos of your cat with the webcam, then photograph visitors: your cat on another day, another cat, or a cat from the sample homes. Both doors score every photo with the real models."
-          : "This needs the live server with the models (demo/README.md). Until then, pick any visitor below and compare the doors yourself.",
-        doors: [FULL("petface"), FULL("ours")], cam: "clean", mine: S.live },
+          ? "Open “Try your cat” above. Enrol three photos of a cat, then photograph visitors: the same cat on another day, or a different cat. Both models score every new photo live, and a different cat can be remembered as a neighbour."
+          : "“Try your cat” needs the live server with the models (demo/README.md). Until then, pick any visitor below and compare the doors yourself.",
+        doors: [FULL("petface"), FULL("ours")], cam: "clean", at: ownClean || look },
     ];
   }
   let SCENES = [];
@@ -288,42 +286,269 @@
 
   function renderMode() {
     const mine = S.mode === "mine";
-    $("#mine").hidden = !mine;
-    $("#mine-live").hidden = !S.live;
-    $("#mine-off").hidden = S.live;
-    $("#visit-btns").hidden = !(mine && S.live);
+    $("#try").hidden = !mine;
+    $$(".sample-only").forEach(el => (el.hidden = mine));
+    $("#try-live").hidden = !S.live;
+    $("#try-off").hidden = S.live;
     $(".scope").hidden = mine || !S.hasSamples;
     $("#tour").hidden = !S.hasSamples || (mine && !(SCENES[S.tour] && SCENES[S.tour].mine));
     const h = S.bundle.homes[S.sample.home];
-    $("#crumb").textContent = mine ? "Your own cat / Front door" : `${h.name} / Front door`;
-    $("#visits-sub").textContent = mine && !S.hasSamples
-      ? "Photograph your cat on another day, another cat, or a person holding a photo of a cat. Mark a different cat as a neighbour to see the memory at work."
-      : mine
-      ? "Photograph your cat on another day, another cat, or a person holding a photo. Cats from the sample homes are here too, to see strangers kept out."
-      : `Cat ${h.owner} lives here and ${h.neighbours.length} look-alike neighbour${h.neighbours.length > 1 ? "s" : ""} come by. All are PetFace validation cats the models never trained on.`;
+    $("#crumb").textContent = mine ? "Try your cat" : h ? `Example homes / ${h.name}` : "Example homes";
+    const src = $("#source");
+    src.className = "source " + (mine ? (S.live ? "live" : "off") : "saved");
+    src.textContent = !mine
+      ? "Saved embeddings: these cats were scored by the trained models in advance. The page recalculates the decisions; no model runs here."
+      : !S.live ? "No models connected: this page cannot read new photos."
+      : S.liveModels && !S.liveModels.includes("petface") ? "Live model inference on this computer: WhoCat only (PetFace's model is not installed)."
+      : "Live model inference: both models run on this computer for every new photo.";
+    if (!S.hasSamples) return;
+    $("#visits-sub").textContent = `Cat ${h.owner} lives here and ${h.neighbours.length} look-alike neighbour${h.neighbours.length > 1 ? "s" : ""} come by. All are PetFace validation cats the models never trained on.`;
   }
 
-  function renderMine() {
+  // ---------- try your cat: three enrolment photos, visitors, neighbour memory ----------
+  const TRY_DOORS = [{ model: "petface", rule: "full" }, { model: "ours", rule: "full" }];
+  const TRY_NAME = { petface: "PetFace", ours: "WhoCat" };
+  const STEPS = ["enrol", "visit", "result"];
+  const fmt3 = v => { const s = v.toFixed(3); return s.startsWith("-") ? "−" + s.slice(1) : s; };
+  const signed3 = v => (v >= 0 ? "+" : "−") + fmt3(Math.abs(v));
+  const isSample = src => !!S.bundle.images[src];
+  const upload = src => S.uploads.find(u => u.src === src);
+  const installed = model => !S.liveModels || S.liveModels.includes(model);
+  /* Ground truth for a try-tab visitor: only what the presenter says, or a cat from another example home. */
+  function tryLabel(src) {
+    if (isSample(src)) return "other";
+    return S.mine.labels[src] || null;
+  }
+  const tryReady = () => S.mine.enrol.length === 3;
+  function tryDecide(src, door, cam = S.tryCam) {
+    if (!tryReady()) return null;
+    return decide(src, door, cam, S.mine, true);
+  }
+
+  function renderTry() {
     if (S.mode !== "mine" || !S.live) return;
-    const wrap = $("#mine-enrol"); wrap.replaceChildren();
-    for (let i = 0; i < 3; i++) {
-      const e = S.mine.enrol[i];
-      const slot = document.createElement("div"); slot.className = "slot";
-      if (e) {
-        slot.innerHTML = `<img src="${imgUrl(e.src)}" alt="Enrolment photo ${i + 1}"><button class="icon-btn on-img" type="button" aria-label="Remove enrolment photo ${i + 1}"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5l10 10M15 5 5 15"/></svg></button>`;
-        $("button", slot).addEventListener("click", () => { S.mine.enrol.splice(i, 1); tplCache.clear(); renderAll(); });
-      } else {
-        slot.classList.add("empty");
-        slot.innerHTML = `<span>${i === 0 ? "First photo" : "Optional"}</span>`;
-      }
-      wrap.append(slot);
-    }
-    $("#mine-title").textContent = S.mine.enrol.length ? `Your cat, ${S.mine.enrol.length} photo${S.mine.enrol.length > 1 ? "s" : ""} enrolled` : "Enrol your cat";
-    $$('[data-capture="enrol"], [data-upload="enrol"]').forEach(b => {
-      const full = S.mine.enrol.length >= 3;
-      (b.tagName === "INPUT" ? b.closest("label") : b).classList.toggle("disabled", full);
-      b.disabled = full;
+    const c = S.mine, n = c.enrol.length, ready = n === 3;
+    const step = !ready ? 0 : !c.visitor ? 1 : 2;
+    $$("#try-steps li").forEach(li => {
+      const i = STEPS.indexOf(li.dataset.step);
+      li.dataset.state = i < step ? "done" : i === step ? "current" : "todo";
+      if (i === step) li.setAttribute("aria-current", "step"); else li.removeAttribute("aria-current");
     });
+
+    // step 1: enrolment, exactly three photos
+    const prog = $("#enrol-progress");
+    prog.textContent = ready ? "Ready" : `${n} of 3`;
+    prog.classList.toggle("ready", ready);
+    const slots = $("#enrol-slots"); slots.replaceChildren();
+    for (let i = 0; i < 3; i++) {
+      const e = c.enrol[i], u = e && upload(e.src);
+      const slot = document.createElement("div");
+      slot.className = "eslot" + (e ? (e.src === c.lastAdded ? " fresh" : "") : i === n ? " next" : " empty");
+      if (e) {
+        slot.innerHTML = `<button class="inspect-crop" type="button" aria-label="Inspect original and crop for enrolment photo ${i + 1}"><img src="${imgUrl(e.src)}" alt="Enrolment photo ${i + 1}"></button><span class="eslot-n">${i + 1}</span>
+          <span class="eslot-tag ${u && u.found ? "" : "warn"}">${u && u.found ? "face found" : "centre crop"}</span>
+          <button class="icon-btn on-img" type="button" aria-label="Remove enrolment photo ${i + 1}"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5l10 10M15 5 5 15"/></svg></button>`;
+        $(".inspect-crop", slot).addEventListener("click", () => { if (pendingCrop) return toast("Retry or discard the pending photo first."); showCropReview(u, "enrol"); $("#crop-review").scrollIntoView({ block: "nearest" }); });
+        $(".icon-btn", slot).addEventListener("click", () => { c.enrol.splice(i, 1); renderAll(); });
+      } else {
+        slot.innerHTML = `<span class="eslot-n">${i + 1}</span><span class="eslot-empty">${i === n ? "Next photo" : "Photo " + (i + 1)}</span>`;
+      }
+      slots.append(slot);
+    }
+    c.lastAdded = null;
+    $$('#enrol-btns [data-capture], #enrol-btns [data-upload]').forEach(b => {
+      (b.tagName === "INPUT" ? b.closest("label") : b).classList.toggle("disabled", ready);
+      b.disabled = ready;
+    });
+
+    // step 2: the visitor
+    $("#visit-card").classList.toggle("locked", !ready);
+    $$('#try-visit-btns [data-capture], #try-visit-btns [data-upload]').forEach(b => {
+      (b.tagName === "INPUT" ? b.closest("label") : b).classList.toggle("disabled", !ready);
+      b.disabled = !ready;
+    });
+    $("#visit-hint").textContent = ready
+      ? "Photograph the resident cat on another day, or a different cat. Both models compare the visitor with the resident template."
+      : `Enrol three photos of the resident cat first (${n} of 3 so far).`;
+    const v = c.visitor, img = $("#try-visit-img"), u = v && upload(v);
+    img.hidden = !v; $("#try-visit-empty").hidden = !!v;
+    $("#try-visit-empty").textContent = ready ? "No visitor yet" : "Waiting for enrolment";
+    if (v) { img.src = imgUrl(v, S.tryCam); img.alt = u?.found === false ? "Centre-crop fallback scored by the models" : "Visitor crop scored by the models"; }
+    const door = S.tryCam === "door";
+    const exactDoor = !!u || S.bundle.hasDoorImages;
+    setFrameNote($(".try-visitor .visit-frame"), !!v && door && !exactDoor);
+    $("#try-visit-cap").textContent = !v ? "" : u
+      ? (u.found ? "Detector found a cat face. " : "No cat face detected: centre-crop fallback. ") + (door ? "Simulated door-camera crop scored." : "Clear crop scored.")
+      : `Cat from ${c.sampleHome[v] || "another example home"} (saved embeddings).`;
+    $("#try-cam").hidden = !v;
+
+    $("#try-doors").replaceChildren(...TRY_DOORS.map(tryDoorCard));
+    renderTryTruth();
+    renderTryStrips();
+    renderTryMemory();
+    if (!pendingCrop && v && !u) $("#crop-review").hidden = true;
+    if (!pendingCrop && u && reviewPurpose === "visit") showCropReview(u, "visit", false, S.tryCam);
+  }
+
+  function tryDoorCard(door) {
+    const c = S.mine, v = c.visitor, ours = door.model === "ours";
+    const el = document.createElement("article");
+    el.className = "door-card try-door" + (ours ? " ours" : "");
+    const head = `<header><h3>${TRY_NAME[door.model]}</h3><p>${S.bundle.models[door.model].detail}, full door rule</p></header>`;
+    const idle = (msg, note = "") => { el.innerHTML = `${head}<div class="dverdict idle"><span class="dicon">${MARK.skip}</span><span>${msg}</span></div>${note ? `<p class="cnote flush">${note}</p>` : ""}`; return el; };
+    if (!installed(door.model)) return idle("Model not installed", "PetFace's released cat model is not on this server, so this side has no result. To add it, save it as checkpoints/petface/cat.pt and restart the server.");
+    if (!tryReady()) return idle("Waiting for three enrolment photos");
+    if (!v) return idle("Waiting for a visitor");
+    const d = tryDecide(v, door);
+    if (!d) return idle("No score for this photo", "This model has no embedding for this photo.");
+    const fallback = upload(v)?.found === false;
+    const label = fallback ? null : tryLabel(v);
+    const right = label === null ? null : label === "resident" ? d.open : !d.open;
+    const outcome = right === null ? ""
+      : label === "resident" ? (d.open ? "Right: the resident cat gets in." : "Wrong: the resident cat is kept out.")
+      : d.open ? "Wrong: a different cat gets in." : "Right: a different cat stays out.";
+    const top = d.sims[0], diff = top ? d.so - top.s : 0;
+    const c1 = clamp(d.so, 0, 1), t1 = clamp(d.t, 0, 1), half = 0.5;
+    const c2 = d.useMem ? clamp(diff, -half, half) : 0, t2 = d.useMem ? clamp(d.m, -half, half) : 0;
+    const why2 = !c.memory.length ? "No neighbour memory yet."
+      : !d.sims.length ? "The only remembered neighbour is this same photo, so it is not compared with itself. Test a new photo of that cat."
+      : "";
+    el.innerHTML = `${head}
+      <div class="dverdict ${d.open ? "open" : "closed"}"><span class="dicon">${d.open ? MARK.enter : MARK.lock}</span>
+        <span class="dsentence">${fallback ? "Centre-crop comparison only: " + (d.open ? "above door checks." : "below door checks.") : d.open ? "Accepted as the resident cat — door opens." : "Not accepted as the resident cat — door stays closed."}</span></div>
+      ${right === null ? "" : `<p class="doutcome ${right ? "right" : "wrong"}"><span class="omark">${right ? MARK.pass : MARK.fail}</span>${outcome}</p>`}
+      <div class="dcheck">
+        <div class="dcheck-head"><span class="cmark" data-state="${d.pass1 ? "pass" : "fail"}">${d.pass1 ? MARK.pass : MARK.fail}</span><span class="cname">Resident similarity vs threshold</span><span class="cval">${fmt3(d.so)} ${d.pass1 ? "&gt;" : "≤"} ${fmt3(d.t)}</span></div>
+        <div class="bar"><span class="bar-fill" data-state="${d.pass1 ? "pass" : "fail"}" style="transform:scaleX(${c1})"></span><span class="bar-tick" style="left:${t1 * 100}%"></span></div>
+        <p class="cnote">Similarity to the resident template must be above ${fmt3(d.t)}, this model's threshold for three enrolment photos, tuned on look-alike cats.</p>
+      </div>
+      <div class="dcheck ${d.useMem ? "" : "skipped"}">
+        <div class="dcheck-head"><span class="cmark" data-state="${d.pass2 === null ? "skip" : d.pass2 ? "pass" : "fail"}">${d.pass2 === null ? MARK.skip : d.pass2 ? MARK.pass : MARK.fail}</span><span class="cname">Resident vs closest neighbour</span><span class="cval">${d.useMem ? `${signed3(diff)} ${d.pass2 ? "&gt;" : "≤"} ${signed3(d.m)}` : "not checked"}</span></div>
+        ${d.useMem ? `<div class="bar centred"><span class="bar-mid"></span><span class="bar-fill" data-state="${d.pass2 ? "pass" : "fail"}" style="${c2 >= 0 ? "left:50%;transform-origin:left center" : "left:0;transform-origin:right center"};transform:scaleX(${Math.abs(c2) / half})"></span><span class="bar-tick" style="left:${(0.5 + t2) * 100}%"></span></div>` : ""}
+        <p class="cnote">${d.useMem ? `Resident ${fmt3(d.so)} minus ${top.n.label} ${fmt3(top.s)} is ${signed3(diff)}. It must be above the margin ${signed3(d.m)}.` : why2}</p>
+      </div>`;
+    return el;
+  }
+
+  function renderTryTruth() {
+    const c = S.mine, v = c.visitor, box = $("#try-truth"); box.replaceChildren();
+    if (!v || !tryReady()) return;
+    if (upload(v)?.found === false) {
+      box.textContent = "No cat face was detected. These fallback scores do not confirm a cat or its identity. Retry with a clearer face photo before remembering a neighbour.";
+      return;
+    }
+    const remembered = c.memory.find(n => n.stored === v);
+    const label = tryLabel(v);
+    const p = document.createElement("p");
+    if (isSample(v)) {
+      p.innerHTML = "This cat is from the example homes, so it is known <b>not</b> to be your cat.";
+      box.append(p);
+    } else {
+      p.innerHTML = "The page cannot know who this is. <b>Who was it, really?</b>";
+      const g = document.createElement("div"); g.className = "seg small"; g.setAttribute("role", "radiogroup"); g.setAttribute("aria-label", "Who was the visitor");
+      g.innerHTML = `<button role="radio" data-value="resident">The resident cat</button><button role="radio" data-value="other">A different cat</button>`;
+      $$("button", g).forEach(b => {
+        b.setAttribute("aria-checked", String(label === b.dataset.value));
+        b.tabIndex = label === b.dataset.value || (!label && b.dataset.value === "resident") ? 0 : -1;
+        b.addEventListener("click", () => {
+          c.labels[v] = b.dataset.value;
+          if (b.dataset.value === "resident" && remembered) forget(v);
+          renderTry();
+        });
+      });
+      box.append(p, g);
+    }
+    if (label === "other") {
+      const b = document.createElement("button"); b.type = "button"; b.className = "btn" + (remembered ? "" : " primary");
+      b.textContent = remembered ? `Forget ${remembered.label}` : "Remember as a neighbour";
+      b.addEventListener("click", () => {
+        if (remembered) { forget(v); toast("Forgotten. The neighbour check no longer uses this cat."); }
+        else {
+          c.memory.push({ label: "", sub: isSample(v) ? "from the example homes" : "from your photos", stored: v, on: true });
+          relabel();
+          toast(`Remembered as ${c.memory[c.memory.length - 1].label}. Now test a new photo of that cat.`);
+        }
+        renderTry();
+      });
+      box.append(b);
+      if (remembered) {
+        const q = document.createElement("p"); q.className = "hint";
+        q.textContent = `Next: photograph ${remembered.label} again. The new photo is compared with the resident and with this remembered one.`;
+        box.append(q);
+      }
+    }
+  }
+  const relabel = () => S.mine.memory.forEach((n, j) => (n.label = `Neighbour ${LETTERS[j]}`));
+  function forget(src) { S.mine.memory = S.mine.memory.filter(n => n.stored !== src); relabel(); }
+
+  function tryThumb(src, onPick) {
+    const c = S.mine;
+    const ds = TRY_DOORS.map(dr => (installed(dr.model) ? tryDecide(src, dr) : null));
+    const label = tryLabel(src), mem = c.memory.find(n => n.stored === src);
+    const b = document.createElement("button"); b.type = "button"; b.className = "thumb-btn";
+    if (src === c.visitor) b.setAttribute("aria-current", "true");
+    const fallback = upload(src)?.found === false;
+    const word = d => (d ? (fallback ? "fallback comparison " + (d.open ? "passes" : "fails") : d.open ? "accepted" : "not accepted") : "no result");
+    b.setAttribute("aria-label", `Visitor${mem ? ", " + mem.label : ""}: PetFace ${word(ds[0])}, WhoCat ${word(ds[1])}`);
+    const dot = d => (d ? (d.open ? "open" : "closed") : "none");
+    const tag = fallback ? "centre crop" : mem ? mem.label.replace("Neighbour ", "N ") : label === "resident" ? "resident" : label === "other" && !isSample(src) ? "other cat" : "";
+    b.innerHTML = `<img src="${imgUrl(src, S.tryCam)}" alt="" loading="lazy" decoding="async">${tag ? `<span class="tag">${tag}</span>` : ""}<span class="dots" aria-hidden="true"><i class="${dot(ds[0])}"></i><i class="${dot(ds[1])}"></i></span>`;
+    b.addEventListener("click", onPick);
+    return b;
+  }
+  function renderTryStrips() {
+    const c = S.mine, ready = tryReady();
+    const hist = $("#try-history"); hist.replaceChildren();
+    if (ready && c.tests.length) {
+      hist.innerHTML = `<p class="strip-label"><b>Visitors this session</b> Pick one to see it again. Dots under each photo: PetFace, then WhoCat. <span class="lg open"></span>accepted <span class="lg closed"></span>not accepted</p><div class="pick-thumbs"></div>`;
+      c.tests.forEach(src => $(".pick-thumbs", hist).append(tryThumb(src, () => { c.visitor = src; reviewPurpose = "visit"; renderTry(); })));
+    }
+    const sam = $("#try-samples"); sam.replaceChildren();
+    if (ready && S.hasSamples) {
+      sam.innerHTML = `<p class="strip-label"><b>No second cat at hand?</b> Use a cat from the example homes as a visitor. These use their saved embeddings.</p><div class="pick-thumbs"></div>`;
+      c.strangers.forEach(src => {
+        const b = document.createElement("button"); b.type = "button"; b.className = "thumb-btn";
+        b.setAttribute("aria-label", "Use this cat from the example homes as a visitor");
+        b.innerHTML = `<img src="${imgUrl(src)}" alt="" loading="lazy" decoding="async">`;
+        b.addEventListener("click", () => {
+          if (!c.tests.includes(src)) c.tests.unshift(src);
+          c.visitor = src; reviewPurpose = "visit"; renderTry(); scrollToResult();
+        });
+        $(".pick-thumbs", sam).append(b);
+      });
+    }
+  }
+  function renderTryMemory() {
+    const c = S.mine, ul = $("#try-memory"); ul.replaceChildren();
+    if (!c.memory.length) {
+      ul.innerHTML = '<li class="hint">No neighbour memory yet. After a visitor, choose “A different cat”, then “Remember as a neighbour”.</li>';
+      return;
+    }
+    c.memory.forEach(n => {
+      const li = document.createElement("li");
+      li.innerHTML = `<img src="${imgUrl(n.stored)}" alt=""><div><p class="name">${n.label}</p><p class="sub">${n.sub}</p></div>
+        <button class="btn" type="button">Forget</button>`;
+      $("button", li).addEventListener("click", () => { forget(n.stored); renderTry(); });
+      ul.append(li);
+    });
+  }
+  function scrollToResult() { $("#visit-card").scrollIntoView({ behavior: reduced() ? "auto" : "smooth", block: "start" }); }
+  function resetTry() {
+    const mineSrcs = new Set([...S.mine.enrol.map(e => e.src), ...S.mine.tests]);
+    S.uploads = S.uploads.filter(u => !mineSrcs.has(u.src));
+    for (const k of [...embCache.keys()]) if (k.startsWith("upload-")) embCache.delete(k);
+    Object.assign(S.mine, { enrol: [], memory: [], tests: [], labels: {}, visitor: null });
+    pendingCrop = null; $("#crop-review").hidden = true;
+    S.tryCam = "clean"; setSegValue("#try-cam", "clean");
+    renderAll();
+    $("#try").scrollIntoView({ behavior: reduced() ? "auto" : "smooth", block: "start" });
+    toast("Session reset. Enrol three new photos to start again.");
+  }
+  function setFrameNote(frame, on) {
+    let n = $(".frame-note", frame);
+    if (!on) { if (n) n.remove(); return; }
+    if (!n) { n = document.createElement("p"); n.className = "frame-note"; frame.append(n); }
+    n.textContent = "Clear photo shown. The door-camera copy that was scored is not in this bundle; the scores use its saved embedding.";
   }
 
   function renderFaces() {
@@ -343,6 +568,7 @@
     if (!v) {
       empty.textContent = S.mode === "mine" && !S.live ? "Needs the live server" : !enrolled.length ? "Enrol your cat first" : "Photograph a visitor below";
       $("#visit-cap").textContent = "nobody yet";
+      setFrameNote($("#visit-frame"), false);
     } else {
       const url = imgUrl(v, S.cam);
       if (img.dataset.src !== url) {
@@ -353,7 +579,8 @@
       }
       img.alt = `Visitor at the door: ${truthOf(v).label}`;
       $("#visit-cap").textContent = S.cam !== "door" ? "clear photo"
-        : S.uploads.some(u => u.src === v) || S.bundle.door_images === "exact" ? "as the door camera sees it" : "door camera, simulated";
+        : S.uploads.some(u => u.src === v) || S.bundle.hasDoorImages ? "as the door camera sees it" : "door camera: clear photo shown";
+      setFrameNote($("#visit-frame"), S.cam === "door" && !S.uploads.some(u => u.src === v) && !S.bundle.hasDoorImages);
     }
 
     const d = v && decide(v, S.doors[1]);
@@ -457,8 +684,10 @@
     });
 
     const tallies = $("#tallies"); tallies.replaceChildren();
+    const doorNote = S.cam === "door" && !S.bundle.hasDoorImages
+      ? " Door camera: these thumbnails are the clear photos; the decisions use each photo's saved door-camera embedding." : "";
     $("#legend").innerHTML = S.mode === "sample"
-      ? `Under each photo, left dot: <b>${doorName(S.doors[0])[0]}</b>; right dot: <b>${doorName(S.doors[1])[0]}</b>. <span class="lg right"></span>right call <span class="lg wrong"></span>wrong call`
+      ? `Under each photo, left dot: <b>${doorName(S.doors[0])[0]}</b>; right dot: <b>${doorName(S.doors[1])[0]}</b>. <span class="lg right"></span>right call <span class="lg wrong"></span>wrong call${doorNote}`
       : `Under each photo, left dot: <b>${doorName(S.doors[0])[0]}</b>; right dot: <b>${doorName(S.doors[1])[0]}</b>. <span class="lg open"></span>opens <span class="lg closed"></span>stays closed <span class="lg right"></span>stranger kept out <span class="lg wrong"></span>stranger let in`;
     if (S.mode !== "sample") return;
     const vis = c.groups.filter(g => g.key !== "other").flatMap(g => g.srcs);
@@ -520,7 +749,7 @@
   }
 
   function renderStage() { renderFaces(); renderDoors(); }
-  function renderAll() { tplCache.clear(); renderMode(); renderMine(); renderStage(); renderVisits(); renderAdjust(); renderBoard(); if (SCENES.length) renderTour(); }
+  function renderAll() { tplCache.clear(); renderMode(); renderTry(); renderStage(); renderVisits(); renderAdjust(); renderBoard(); if (SCENES.length) renderTour(); }
 
   // ---------- helpers ----------
   const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -577,26 +806,71 @@
     const res = await fetch("api/embed", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ image: dataUrl }) });
     const out = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(out.error || "The server could not read that photo.");
+    if (purpose === "enrol" && S.mine.enrol.length >= 3) return toast("Three enrolment photos are already in. Remove one to replace it.");
     const src = `upload-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    S.uploads.push({ src, dataUrl: out.crop, doorUrl: out.door_crop, emb: out.emb });
+    const photo = { src, originalUrl: out.original || dataUrl, dataUrl: out.crop, doorUrl: out.door_crop, emb: out.emb, found: !!out.face_found };
+    pendingCrop = photo.found ? null : { photo, purpose };
+    showCropReview(photo, purpose);
+    if (!photo.found) {
+      $("#crop-review").scrollIntoView({ block: "start", behavior: reduced() ? "auto" : "smooth" });
+      return false;
+    }
+    acceptPhoto(photo, purpose);
+    return true;
+  }
+  let pendingCrop = null, reviewPurpose = "enrol";
+  function showCropReview(photo, purpose, pending = !!pendingCrop, variant = "clean") {
+    if (!photo) return;
+    reviewPurpose = purpose;
+    const box = $("#crop-review");
+    if (purpose === "visit") $("#visit-card").insertBefore(box, $(".visit-body"));
+    else $(".enrol-card").before(box);
+    box.hidden = false; box.dataset.found = String(photo.found);
+    $("#crop-original").src = photo.originalUrl;
+    $("#crop-scored").src = variant === "door" ? photo.doorUrl : photo.dataUrl;
+    $("#crop-caption").textContent = (variant === "door" ? "Simulated door-camera crop" : "224 × 224 crop") + " scored by the models";
+    $("#crop-status").textContent = photo.found
+      ? "Detector found a cat face. The crop below was scored."
+      : "No cat face detected — centre-crop fallback. " + (pending ? "This photo has not been added. Retry, or explicitly use the fallback scores. Any visitor result below still refers to the previous photo." : "You chose to use this fallback. Scores do not confirm a cat or its identity.");
+    $("#crop-use").hidden = !pending;
+    $("#crop-dismiss").hidden = !pending;
+  }
+  function acceptPhoto(photo, purpose) {
+    if (purpose === "enrol" && S.mine.enrol.length >= 3) return toast("Remove an enrolment photo before replacing it.");
+    const src = photo.src;
+    S.uploads.push(photo);
+    const face = photo.found ? "Cat face detected." : "Centre-crop fallback used; no cat face detected.";
     if (purpose === "enrol") {
       S.mine.enrol.push({ src, on: true });
+      S.mine.lastAdded = src;
+      const n = S.mine.enrol.length;
+      toast(n === 3 ? `Photo 3 of 3 enrolled. Ready for visitors. ${face}` : `Photo ${n} of 3 enrolled. ${face}`);
     } else {
       S.mine.tests.unshift(src);
       S.mine.visitor = src;
+      toast(face);
     }
     renderAll();
-    if (purpose === "visit") $("#stage-title").scrollIntoView({ behavior: reduced() ? "auto" : "smooth", block: "start" });
-    toast(out.face_found ? "Cat face found and cropped." : "No cat face found, so the centre of the photo is used. Try closer, eyes level.");
+    showCropReview(photo, purpose, false, purpose === "visit" ? S.tryCam : "clean");
+    if (purpose === "visit") scrollToResult();
   }
   async function handleFile(file, purpose, btn) {
     if (!file) return;
     if (!file.type.startsWith("image/")) return toast("Choose a photo file (JPEG or PNG).");
     btn && btn.setAttribute("aria-busy", "true");
     toast("Looking for a cat face…");
-    try { await embedPhoto(await shrinkFile(file), purpose); }
+    try { return await embedPhoto(await shrinkFile(file), purpose); }
     catch (err) { toast(err.message || "Upload failed. Is demo/server.py still running?"); }
     finally { btn && btn.removeAttribute("aria-busy"); }
+  }
+  async function handleFiles(files, purpose, btn) {
+    const list = [...files];
+    const room = purpose === "enrol" ? 3 - S.mine.enrol.length : 1;
+    for (const f of list.slice(0, Math.max(0, room))) {
+      await handleFile(f, purpose, btn);
+      if (pendingCrop) break; // resolve this failed detection before the next upload
+    }
+    if (list.length > room && purpose === "enrol") setTimeout(() => toast(`Only ${room} more photo${room === 1 ? " was" : "s were"} needed, so the rest were skipped.`), 1600);
   }
 
   // ---------- camera ----------
@@ -631,7 +905,7 @@
       return toast("The camera only works when the page is opened as http://localhost. Use Upload instead.");
     }
     cam.purpose = purpose;
-    $("#cam-title").textContent = purpose === "enrol" ? "Photo of your cat" : "Who's at the door?";
+    camTitle();
     $("#cam-hint").textContent = purpose === "enrol"
       ? "Fill the square with your cat's face, eyes level, in good light."
       : "Photograph the visitor's face: your cat on another day, or a different cat.";
@@ -639,6 +913,9 @@
     $("#cam-use").removeAttribute("aria-busy");
     const dlg = $("#cam"); dlg.showModal();
     startStream();
+  }
+  function camTitle() {
+    $("#cam-title").textContent = cam.purpose === "enrol" ? `Resident cat, photo ${Math.min(3, S.mine.enrol.length + 1)} of 3` : "Who's at the door?";
   }
   function closeCamera() {
     stopStream();
@@ -657,13 +934,29 @@
   }
   async function useShot() {
     const btn = $("#cam-use"); btn.setAttribute("aria-busy", "true"); btn.textContent = "Finding the face…";
-    try { await embedPhoto(cam.shot, cam.purpose); closeCamera(); }
+    try {
+      const added = await embedPhoto(cam.shot, cam.purpose);
+      if (!added) { closeCamera(); return; }
+      if (cam.purpose === "enrol" && S.mine.enrol.length < 3) { camTitle(); showShot(false); }
+      else closeCamera();
+    }
     catch (err) { toast(err.message || "The server did not answer. Is demo/server.py running?"); }
     finally { btn.removeAttribute("aria-busy"); btn.textContent = "Use this photo"; }
   }
 
   // ---------- start ----------
   async function start() {
+    $("#crop-retry-file").addEventListener("change", async ev => {
+      const file = ev.target.files[0]; ev.target.value = "";
+      if (file) await handleFile(file, reviewPurpose, ev.target.closest("label"));
+    });
+    $("#crop-retry-camera").addEventListener("click", () => openCamera(reviewPurpose));
+    $("#crop-use").addEventListener("click", () => {
+      if (!pendingCrop) return;
+      const { photo, purpose } = pendingCrop; pendingCrop = null;
+      showCropReview(photo, purpose, false); acceptPhoto(photo, purpose);
+    });
+    $("#crop-dismiss").addEventListener("click", () => { pendingCrop = null; $("#crop-review").hidden = true; });
     window.addEventListener("hashchange", route); route();
     $("#menu-btn").addEventListener("click", () => {
       const open = $(".sidebar").classList.toggle("open");
@@ -682,7 +975,9 @@
       return;
     }
     S.hasSamples = S.bundle.homes.length > 0;
-    S.bundle.hasDoorImages = S.bundle.door_images !== false;
+    /* export_bundle.py marks bundles that ship img_door/ with door_images: "exact". Older bundles have
+       neither the flag nor the folder: show the clear photo then, and say that it is not the scored image. */
+    S.bundle.hasDoorImages = S.bundle.door_images === "exact" || S.bundle.door_images === true;
     if (location.protocol !== "file:") try {
       const h = await fetch("api/health", { cache: "no-store" });
       const hj = h.ok ? await h.json() : {};
@@ -693,7 +988,11 @@
     chip.classList.toggle("live", S.live);
 
     // strangers for "your own cat": owners of the sample homes
-    S.mine.strangers = S.bundle.homes.slice(0, 6).map(h => h.owner_visits[0] || h.enrol[0]);
+    S.mine.strangers = S.bundle.homes.slice(0, 6).map(h => {
+      const src = h.owner_visits[0] || h.enrol[0];
+      S.mine.sampleHome[src] = h.name;
+      return src;
+    });
 
     const sel = $("#home-select");
     S.bundle.homes.forEach((h, i) => sel.add(new Option(h.name, i)));
@@ -706,13 +1005,19 @@
       S.board = "paper";
       if (S.liveModels && !S.liveModels.includes("petface")) S.doors = [{ model: "ours", rule: "naive" }, { model: "ours", rule: "full" }];
     }
-    if (location.protocol === "file:") { S.mode = "sample"; $("#mode-seg").hidden = true; }   // opened as a file: no models, so no camera
+    if (location.protocol === "file:") {   // opened as a file (the presentation backup): saved embeddings only, no models
+      S.mode = "sample";
+      $("#try-off-title").textContent = "Try your cat needs the live server";
+      $("#try-off-why").textContent = "This file is the presentation backup. It holds the example homes with embeddings the trained models computed in advance, so it can recalculate their decisions, but it cannot run the models on new photos.";
+    }
     wireSeg($("#mode-seg"), S.mode, v => { S.mode = v; renderAll(); });
     wireSeg($("#cam-seg"), S.cam, v => { S.cam = v; renderStage(); renderVisits(); });
+    wireSeg($("#try-cam"), S.tryCam, v => { S.tryCam = v; renderTry(); });
+    $("#try-reset").addEventListener("click", resetTry);
     $("#mem-switch").addEventListener("change", ev => { S.memOn = ev.target.checked; renderAll(); });
 
     $$("[data-capture]").forEach(b => b.addEventListener("click", () => openCamera(b.dataset.capture)));
-    $$("[data-upload]").forEach(inp => inp.addEventListener("change", ev => { handleFile(ev.target.files[0], inp.dataset.upload, inp.closest("label")); inp.value = ""; }));
+    $$("[data-upload]").forEach(inp => inp.addEventListener("change", ev => { handleFiles(ev.target.files, inp.dataset.upload, inp.closest("label")); inp.value = ""; }));
     $("#cam-close").addEventListener("click", closeCamera);
     $("#cam").addEventListener("cancel", ev => { ev.preventDefault(); closeCamera(); });
     $("#cam").addEventListener("click", ev => { if (ev.target === ev.currentTarget) closeCamera(); });
@@ -727,7 +1032,7 @@
     $("#tour-prev").addEventListener("click", () => applyScene(Math.max(0, S.tour - 1)));
     $("#tour-next").addEventListener("click", () => applyScene((S.tour + 1) % SCENES.length));
     document.addEventListener("keydown", ev => {
-      if ($("#cam").open || ev.target.closest("input, select, textarea, .seg, [role=tablist]")) return;
+      if (S.mode === "mine" || $("#cam").open || ev.target.closest("input, select, textarea, .seg, [role=tablist]")) return;
       if (ev.key === "ArrowRight") applyScene(Math.min(SCENES.length - 1, S.tour + 1));
       if (ev.key === "ArrowLeft") applyScene(Math.max(0, S.tour - 1));
     });
