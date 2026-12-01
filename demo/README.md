@@ -18,6 +18,15 @@ Open the page as `http://localhost:8123`: browsers allow the camera only on `loc
 
 GitHub does not take files over 100 MB, so the weights are stored as pieces in `weights/`. `get_weights.py` joins them, checks their SHA-256, and puts `best.pt` and `config.json` in `checkpoints/arc_coat_door/`. Use `git clone` or **Code → Download ZIP**; both include the pieces.
 
+## Two tabs
+
+- **Example homes**: the 12 held-out PetFace homes, the five-scene tour, the scoreboard and the door settings. These use embeddings the models computed in advance (the sample-home bundle), so this tab also works without Python, for example in `WhoCat_demo.html`.
+- **Try your cat** (needs `demo/server.py`): enrol the resident cat with exactly three photos, photograph or upload a visitor, and see PetFace and WhoCat side by side with both checks of the full door rule. Remember a different cat as a neighbour, test it again, or reset the session. Nothing is trained and nothing is saved to disk.
+
+If the page shows no cat face for a photo, it shows the centre crop first and lets you retry, retake, or use the centre crop anyway (labelled as a fallback).
+
+If `python demo/server.py` stops with a message about `CascadeClassifier`, the environment has OpenCV 5, which removed the cat-face detector: `pip install "opencv-python-headless<5"`.
+
 ## What it can show
 
 | You have | What the demo does |
@@ -37,3 +46,7 @@ PetFace's model comes from https://github.com/mapooon/PetFace. The bundle is mad
 ## How it decides
 
 Photos go through OpenCV's cat-face detector, cropped the way PetFace's aligned faces are framed (calibrated on 600 PetFace validation images); if no face is found, the centre square is used. Each model turns the face into a 512-d embedding; the enrolment embeddings are averaged into the owner template. The page then applies the door rule in the browser with the thresholds from `demo/web/models.json`, which were tuned on PetFace validation homes. Nothing is written to disk.
+
+## Continuous camera mode
+
+`python demo/server.py --camera 0` (a webcam) or `--camera replay:demo/replay/ginger_cat_replay.mp4` (a recorded clip) adds a **Continuous camera** card: the server reads the camera, scores a few frames per second with the same detector, models and door rule, and the page updates the decision live. To run it in Docker on a laptop or a Jetson, see [`deploy/README.md`](../deploy/README.md).

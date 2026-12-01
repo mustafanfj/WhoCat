@@ -1,0 +1,36 @@
+# WhoCat on the Jetson, with the camera.   Layer 1: this container.   Layer 2: Start/Stop in the web page.
+#
+#   cd ~/whocat-photo-demo
+#   docker compose -f deploy/jetson/compose.yaml up -d --build     # first time builds the image
+#   docker compose -f deploy/jetson/compose.yaml logs -f           # watch it start
+#   docker compose -f deploy/jetson/compose.yaml down              # stop
+#
+# Stop the native instance first (same port): see deploy/README.md.
+services:
+  whocat:
+    build:
+      context: ../..
+      dockerfile: deploy/jetson/Dockerfile
+    image: whocat-demo:jetson
+    runtime: nvidia                      # the GPU; needs the NVIDIA container runtime (docker info | grep -i runtime)
+    restart: unless-stopped              # comes back after a reboot, unless you ran "down"
+    ports:
+      - "${HOST_PORT:-8123}:8123"
+    environment:
+      CAMERA: "${CAMERA:-/dev/video0}"   # CAMERA=replay:/app/demo/replay/ginger_cat_replay.mp4 for the recorded clip
+      CAMERA_FPS: "${CAMERA_FPS:-2}"
+    volumes:
+      - "${WHOCAT_DIR:-../..}:/app:ro"      # code + checkpoints, read-only: the container cannot change the deployment
+      - "${HOME}/.cache/huggingface:/root/.cache/huggingface"   # same model cache as the native run
+      - "${HOME}/.cache/torch:/root/.cache/torch"
+      # The camera: all of /dev is visible, but only video devices (char major 81) may be opened. This lets the
+      # container start without a camera and pick the camera up again after it is unplugged and plugged back in.
+      - /dev:/dev
+    device_cgroup_rules:
+      - "c 81:* rmw"
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8123/api/health', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      start_period: 90s
+      retries: 3
