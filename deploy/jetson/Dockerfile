@@ -13,7 +13,7 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends python3 python3-pip libgl1 libglib2.0-0 libopenblas0 \
  && rm -rf /var/lib/apt/lists/*
 
-# Same versions as the verified native deployment (JETSON_ORIN_NANO_DEPLOYMENT.md).
+# Same versions as the verified native deployment (torch 2.8.0, torchvision 0.23.0 on JetPack 6.2).
 # torch/torchvision must be the Jetson builds. The Jetson index has been offline at times and has replaced
 # wheel files, so the exact wheels can be put in deploy/jetson/wheels/ (the ones used for the native install);
 # then nothing is downloaded for them. Otherwise they come from the Jetson index.
