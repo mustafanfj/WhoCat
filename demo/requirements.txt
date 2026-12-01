@@ -2,6 +2,6 @@
 torch
 torchvision
 timm>=1.0.9
-opencv-python
+opencv-python<5   # OpenCV 5 dropped the Haar cascade detector (cv2.CascadeClassifier)
 pillow
 numpy

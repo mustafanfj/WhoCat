@@ -4,7 +4,7 @@ transformers>=4.44,<5
 huggingface_hub>=0.23.2,<1.0
 pandas
 scikit-learn
-opencv-python-headless
+opencv-python-headless<5   # OpenCV 5 dropped the Haar cascade detector the demo uses
 matplotlib
 tqdm
 tabulate

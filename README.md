@@ -133,3 +133,9 @@ edge/        work in progress, not in the reports
 ## Licence
 
 Code: MIT (see [LICENSE](LICENSE)). The PetFace dataset and model weights keep their own non-commercial research licence; the example faces in the figures come from PetFace.
+
+## Run on an edge device (Jetson)
+
+The demo also runs as a live camera pipeline on a laptop or an NVIDIA Jetson Orin Nano, in Docker:
+camera → cat-face detector → WhoCat and PetFace embeddings on the GPU → live door decision in the page.
+The pipeline, the setup and the commands are in [`deploy/README.md`](deploy/README.md).
