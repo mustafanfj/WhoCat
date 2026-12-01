@@ -134,8 +134,12 @@ edge/        work in progress, not in the reports
 
 Code: MIT (see [LICENSE](LICENSE)). The PetFace dataset and model weights keep their own non-commercial research licence; the example faces in the figures come from PetFace.
 
-## Run on an edge device (Jetson)
+## Demo, live camera and edge AI
 
-The demo also runs as a live camera pipeline on a laptop or an NVIDIA Jetson Orin Nano, in Docker:
-camera → cat-face detector → WhoCat and PetFace embeddings on the GPU → live door decision in the page.
-The pipeline, the setup and the commands are in [`deploy/README.md`](deploy/README.md).
+| What | How to start | Guide |
+|---|---|---|
+| **Photo demo** | `python demo/server.py`, then open http://localhost:8123 | [`demo/README.md`](demo/README.md) |
+| **Live camera** | `python demo/server.py --camera 0` (webcam) or `--camera replay:demo/replay/ginger_cat_replay.mp4` (recorded clip) | [`demo/README.md`](demo/README.md) |
+| **Edge AI (Jetson Orin Nano)** | `docker compose -f deploy/jetson/compose.yaml up -d --build`, GPU and USB camera | [`deploy/README.md`](deploy/README.md) |
+
+Live pipeline: camera → cat-face detector → WhoCat and PetFace embeddings on the GPU → door decision in the page, updated a few times per second.
