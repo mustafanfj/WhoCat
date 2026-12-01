@@ -5,7 +5,7 @@
 #   docker compose -f deploy/jetson/compose.yaml logs -f           # watch it start
 #   docker compose -f deploy/jetson/compose.yaml down              # stop
 #
-# Stop the native instance first (same port): see demo/CAMERA_MODE.md.
+# Stop the native instance first (same port): see deploy/README.md.
 services:
   whocat:
     build:
