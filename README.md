@@ -80,7 +80,9 @@ On Windows, if `python` is not found, use `py` instead (`py demo/server.py`). If
 
 **Included in this private copy:** PetFace's released cat model (`weights/petface/`, joined by `get_weights.py` too) and 12 held-out PetFace sample homes (`demo/web/bundle/`). So the demo opens on a five-scene guided tour and compares PetFace's model with ours on every photo. Press **Next** (or the right arrow key) through the scenes, then try **Your own cat**. Both come from the PetFace dataset and are for non-commercial research only: please do not redistribute them.
 
-Everything is computed on your computer; photos are never saved or sent anywhere. More detail in [demo/README.md](demo/README.md).
+Everything is computed on your computer; photos are never saved or sent anywhere.
+
+**Command-line demo:** `python demo/predict.py --homes 12` loads our model, runs the door on the 12 sample homes and saves one result image per visit to `demo/outputs/` (45 of 48 decisions correct). Your own photos: `python demo/predict.py --detect --enrol a.jpg b.jpg c.jpg --visitor v.jpg --neighbour n.jpg`. More detail in [demo/README.md](demo/README.md).
 
 ## Live camera and edge AI
 
